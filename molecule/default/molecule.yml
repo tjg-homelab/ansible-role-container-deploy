@@ -12,6 +12,10 @@ platforms:
     privileged: true
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      # anonymous volumes: the inner dockerd cannot run overlayfs on top of
+      # the outer overlayfs — give its storage roots a real filesystem
+      - /var/lib/docker
+      - /var/lib/containerd
     cgroupns_mode: host
     command: /usr/sbin/init
   - name: container-deploy-ubuntu2404
@@ -20,6 +24,10 @@ platforms:
     privileged: true
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      # anonymous volumes: the inner dockerd cannot run overlayfs on top of
+      # the outer overlayfs — give its storage roots a real filesystem
+      - /var/lib/docker
+      - /var/lib/containerd
     cgroupns_mode: host
     command: /usr/sbin/init
 provisioner:
