@@ -1,0 +1,75 @@
+---
+- name: "Remove container | {{ service.name }}"
+  become: true
+  community.docker.docker_container:
+    name: "{{ service.name }}"
+    state: absent
+  when:
+    - service.state | default('started') == 'absent'
+    - container_deploy_manage_containers | bool
+
+- name: "Remove env file | {{ service.name }}"
+  become: true
+  ansible.builtin.file:
+    path: "{{ container_deploy_config_dir }}/{{ service.name }}.env"
+    state: absent
+  when: service.state | default('started') == 'absent'
+
+- name: "Deploy | {{ service.name }}"
+  when: service.state | default('started') != 'absent'
+  block:
+    - name: "Create named volumes | {{ service.name }}"
+      become: true
+      community.docker.docker_volume:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ service.named_volumes | default([]) }}"
+
+    - name: "Transfer image | {{ service.name }}"
+      ansible.builtin.include_tasks: transfer.yml
+      when: service.image_transfer | default(false) | bool
+
+    - name: "Render env file | {{ service.name }}"
+      become: true
+      ansible.builtin.template:
+        src: env-file.j2
+        dest: "{{ container_deploy_config_dir }}/{{ service.name }}.env"
+        owner: root
+        group: root
+        mode: "0640"
+      no_log: true
+      when: service.env_file_vars | default({}) | length > 0
+
+    - name: "Ensure container state | {{ service.name }}"
+      become: true
+      community.docker.docker_container:
+        name: "{{ service.name }}"
+        image: "{{ service.image }}"
+        pull: >-
+          {{ false if service.image_transfer | default(false) | bool
+             else service.pull | default(container_deploy_default_pull) | bool }}
+        state: "{{ service.state | default('started') }}"
+        restart_policy: >-
+          {{ service.restart_policy
+             | default(container_deploy_default_restart_policy) }}
+        env_file: >-
+          {{ container_deploy_config_dir ~ '/' ~ service.name ~ '.env'
+             if service.env_file_vars | default({}) | length > 0 else omit }}
+        env: "{{ service.env | default(omit) }}"
+        command: "{{ service.command | default(omit) }}"
+        published_ports: "{{ service.published_ports | default(omit) }}"
+        volumes: "{{ service.volumes | default(omit) }}"
+        networks: >-
+          {{ service.networks
+             if service.networks | default([]) | length > 0 else omit }}
+        comparisons:
+          image: strict
+      when: container_deploy_manage_containers | bool
+
+    - name: "Register GitLab runner | {{ service.name }}"
+      ansible.builtin.include_tasks: registration.yml
+      vars:
+        runner: "{{ service.gitlab_runner }}"
+      when:
+        - service.gitlab_runner is defined
+        - container_deploy_manage_containers | bool

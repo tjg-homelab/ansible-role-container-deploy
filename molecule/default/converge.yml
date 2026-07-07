@@ -1,0 +1,47 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  vars:
+    # The molecule host itself acts as the registry-isolated target; the CI
+    # runner (ansible controller) plays the transfer host.
+    container_deploy_image_transfer_host: localhost
+    container_deploy_services:
+      # Portainer shape: published ports + named volume + bind mount
+      - name: cd-web
+        image: nginx:alpine
+        published_ports:
+          - 127.0.0.1:8080:80
+        named_volumes:
+          - cd_web_data
+        volumes:
+          - cd_web_data:/data
+      # env-file shape (paxbot/blackstar)
+      - name: cd-envtest
+        image: alpine:3.20
+        command: sleep infinity
+        env:
+          INLINE_VAR: inline-value
+        env_file_vars:
+          MOLECULE_SECRET: hunter2
+          LOG_LEVEL: debug
+      # image-transfer shape (donkey pattern)
+      - name: cd-transfer
+        image: busybox:1.36
+        command: sleep infinity
+        image_transfer: true
+      # gitlab-runner shape — pre-registered, hook manages config only
+      - name: cd-runner-sim
+        image: alpine:3.20
+        command: sleep infinity
+        volumes:
+          - /srv/cd-runner:/etc/gitlab-runner
+        gitlab_runner:
+          description: molecule-runner
+          config_file: /srv/cd-runner/config.toml
+          concurrent: 2
+      # declarative removal
+      - name: cd-gone
+        state: absent
+  roles:
+    - role: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') | basename }}"

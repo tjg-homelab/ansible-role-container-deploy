@@ -1,0 +1,28 @@
+---
+# Services to deploy. Each entry is one container; see README for the full
+# schema (modes, env files, image transfer, gitlab-runner hook).
+container_deploy_services: []
+
+# Env files rendered from env_file_vars land here as <name>.env.
+container_deploy_config_dir: /opt/container-deploy
+
+# Master switch — false renders env files and creates volumes but leaves
+# containers untouched (useful for staged rollouts).
+container_deploy_manage_containers: true
+
+# Per-service defaults, overridable per entry.
+container_deploy_default_restart_policy: unless-stopped
+container_deploy_default_pull: true
+
+# Registry login (one registry per host; per-service images may still come
+# from anywhere public).
+container_deploy_registry_login: false
+container_deploy_registry_url: ""
+container_deploy_registry_username: ""
+container_deploy_registry_password: ""
+
+# Image-transfer pattern for hosts that cannot reach the registry: the image
+# is pulled on the transfer host, docker-saved, fetched through the
+# controller, copied to the target, and docker-loaded. Only runs when the
+# image is absent on the target (or the service sets transfer_force: true).
+container_deploy_image_transfer_host: localhost

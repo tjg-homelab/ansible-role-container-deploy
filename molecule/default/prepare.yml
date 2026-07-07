@@ -1,0 +1,40 @@
+---
+# Docker-in-docker: the privileged molecule container runs its own dockerd
+# so the role can manage real containers inside it.
+- name: Prepare
+  hosts: all
+  tasks:
+    - name: Install docker engine and python SDK
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-docker
+        state: present
+        update_cache: true
+
+    - name: Start docker service
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create runner config directory
+      ansible.builtin.file:
+        path: /srv/cd-runner
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # Simulates a previously registered runner so the hook exercises its
+    # detection path (a real registration needs a live GitLab instance).
+    - name: Seed pre-registered runner config
+      ansible.builtin.copy:
+        content: |
+          [[runners]]
+            name = "molecule-runner"
+        dest: /srv/cd-runner/config.toml
+        owner: root
+        group: root
+        mode: "0600"
+        force: false

@@ -1,0 +1,117 @@
+---
+# Post-deploy hook: register the deployed container as a GitLab runner and
+# manage its global config.toml values. `runner` is the service's
+# gitlab_runner dict; `runner.config_file` must be the HOST path of
+# config.toml (i.e. inside a bind-mounted config volume).
+- name: "Validate runner hook settings | {{ service.name }}"
+  ansible.builtin.assert:
+    that:
+      - runner.config_file is defined
+    fail_msg: gitlab_runner.config_file (host path to config.toml) is required.
+
+- name: "Read current runner config | {{ service.name }}"
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ runner.config_file }}"
+  register: container_deploy_runner_config
+  failed_when: false
+  changed_when: false
+
+- name: "Detect existing registration | {{ service.name }}"
+  ansible.builtin.set_fact:
+    container_deploy_runner_registered: >-
+      {{
+        (container_deploy_runner_config.content | default("") | b64decode)
+        is search('name\s*=\s*"'
+                  ~ (runner.description
+                     | default(service.name ~ '-' ~ inventory_hostname)
+                     | regex_escape)
+                  ~ '"')
+      }}
+
+- name: "Register runner | {{ service.name }}"
+  when:
+    - not ansible_check_mode
+    - not container_deploy_runner_registered
+  block:
+    - name: "Validate registration credentials | {{ service.name }}"
+      ansible.builtin.assert:
+        that:
+          - runner.url is defined
+          - runner.url | length > 0
+          - (runner.auth_token | default('') | length > 0)
+            or (runner.registration_token | default('') | length > 0)
+        fail_msg: >-
+          Runner registration needs gitlab_runner.url and either auth_token
+          (recommended) or registration_token (deprecated).
+
+    - name: "Register runner with GitLab | {{ service.name }}"
+      become: true
+      community.docker.docker_container_exec:
+        container: "{{ service.name }}"
+        command: >-
+          gitlab-runner register --non-interactive
+          --url {{ runner.url | quote }}
+          {% if runner.auth_token | default('') | length > 0 -%}
+          --token {{ runner.auth_token | quote }}
+          {%- else -%}
+          --registration-token {{ runner.registration_token | quote }}
+          --run-untagged={{ runner.run_untagged | default(true) | ternary('true', 'false') }}
+          --locked={{ runner.locked | default(false) | ternary('true', 'false') }}
+          --access-level {{ runner.access_level | default('not_protected') | quote }}
+          {% if runner.tag_list | default([]) | length > 0 -%}
+          --tag-list {{ (runner.tag_list | join(',')) | quote }}
+          {%- endif %}
+          {%- endif %}
+          --executor {{ runner.executor | default('docker') | quote }}
+          --description {{ runner.description | default(service.name ~ '-' ~ inventory_hostname) | quote }}
+          {% if runner.docker_image | default('') | length > 0 -%}
+          --docker-image {{ runner.docker_image | quote }}
+          {%- endif %}
+          {% if runner.docker_privileged | default(true) | bool -%}
+          --docker-privileged
+          {%- endif %}
+          {% for volume in runner.docker_volumes | default([]) -%}
+          --docker-volumes {{ volume | quote }}
+          {%- endfor %}
+      register: container_deploy_runner_register
+      changed_when: container_deploy_runner_register.rc == 0
+      no_log: "{{ runner.no_log | default(true) }}"
+
+- name: "Ensure runner global config values | {{ service.name }}"
+  become: true
+  ansible.builtin.lineinfile:
+    path: "{{ runner.config_file }}"
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    insertafter: "{{ item.insertafter | default(omit) }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - regexp: '^concurrent\s*='
+      line: "concurrent = {{ runner.concurrent | default(1) | int }}"
+    - regexp: '^check_interval\s*='
+      line: "check_interval = {{ runner.check_interval | default(0) | int }}"
+    - regexp: '^shutdown_timeout\s*='
+      line: "shutdown_timeout = {{ runner.shutdown_timeout | default(0) | int }}"
+    - regexp: '^\[session_server\]$'
+      line: "[session_server]"
+      insertafter: '^shutdown_timeout\s*='
+    - regexp: '^\s*session_timeout\s*='
+      line: "  session_timeout = {{ runner.session_timeout | default(1800) | int }}"
+      insertafter: '^\[session_server\]$'
+  register: container_deploy_runner_config_lines
+
+- name: "Restart runner container after config change | {{ service.name }}"
+  become: true
+  community.docker.docker_container:
+    name: "{{ service.name }}"
+    state: started
+    restart: true
+    comparisons:
+      '*': ignore
+  when:
+    - container_deploy_runner_config_lines is changed
+    - not ansible_check_mode

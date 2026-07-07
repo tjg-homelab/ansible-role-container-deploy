@@ -1,0 +1,65 @@
+---
+# Ship the image to a host that cannot reach the registry:
+# transfer host (pull + save) → controller (fetch) → target (copy + load).
+# Skipped when the image already exists on the target unless the service
+# sets transfer_force: true — pin tags (or force) to roll out new builds.
+- name: "Check image presence on target | {{ service.name }}"
+  become: true
+  community.docker.docker_image_info:
+    name: "{{ service.image }}"
+  register: container_deploy_target_image
+
+- name: "Ship image via transfer host | {{ service.name }}"
+  when: >-
+    container_deploy_target_image.images | length == 0
+    or service.transfer_force | default(false) | bool
+  block:
+    - name: "Pull image on transfer host | {{ service.name }}"
+      become: true
+      community.docker.docker_image:
+        name: "{{ service.image }}"
+        source: pull
+      delegate_to: "{{ container_deploy_image_transfer_host }}"
+
+    - name: "Save image to tar on transfer host | {{ service.name }}"
+      become: true
+      community.docker.docker_image:
+        name: "{{ service.image }}"
+        archive_path: "/tmp/container-deploy-{{ service.name }}.tar"
+        source: local
+      delegate_to: "{{ container_deploy_image_transfer_host }}"
+
+    - name: "Fetch image tar to controller | {{ service.name }}"
+      become: true
+      ansible.builtin.fetch:
+        src: "/tmp/container-deploy-{{ service.name }}.tar"
+        dest: "/tmp/container-deploy-{{ service.name }}.tar"
+        flat: true
+      delegate_to: "{{ container_deploy_image_transfer_host }}"
+
+    - name: "Copy image tar to target host | {{ service.name }}"
+      become: true
+      ansible.builtin.copy:
+        src: "/tmp/container-deploy-{{ service.name }}.tar"
+        dest: "/tmp/container-deploy-{{ service.name }}.tar"
+        mode: "0644"
+
+    - name: "Load image on target host | {{ service.name }}"
+      become: true
+      community.docker.docker_image:
+        name: "{{ service.image }}"
+        load_path: "/tmp/container-deploy-{{ service.name }}.tar"
+        source: load
+
+    - name: "Clean up tar on transfer host | {{ service.name }}"
+      become: true
+      ansible.builtin.file:
+        path: "/tmp/container-deploy-{{ service.name }}.tar"
+        state: absent
+      delegate_to: "{{ container_deploy_image_transfer_host }}"
+
+    - name: "Clean up tar on target host | {{ service.name }}"
+      become: true
+      ansible.builtin.file:
+        path: "/tmp/container-deploy-{{ service.name }}.tar"
+        state: absent

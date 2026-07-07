@@ -1,0 +1,114 @@
+---
+# Note: verify cannot reference role defaults — values are hardcoded to match
+# converge.yml and the role's rendered paths.
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Inspect deployed containers
+      community.docker.docker_container_info:
+        name: "{{ item }}"
+      loop:
+        - cd-web
+        - cd-envtest
+        - cd-transfer
+        - cd-runner-sim
+      register: container_deploy_verify_containers
+
+    - name: Assert all services are running
+      ansible.builtin.assert:
+        that:
+          - item.exists
+          - item.container.State.Running
+        fail_msg: "{{ item.item }} is not running"
+      loop: "{{ container_deploy_verify_containers.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Inspect removed container
+      community.docker.docker_container_info:
+        name: cd-gone
+      register: container_deploy_verify_gone
+
+    - name: Assert removed container does not exist
+      ansible.builtin.assert:
+        that:
+          - not container_deploy_verify_gone.exists
+
+    - name: Request published web port
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/
+        return_content: true
+      register: container_deploy_verify_web
+
+    - name: Assert nginx answers on the published port
+      ansible.builtin.assert:
+        that:
+          - "'nginx' in container_deploy_verify_web.content"
+
+    - name: Inspect named volume
+      community.docker.docker_volume_info:
+        name: cd_web_data
+      register: container_deploy_verify_volume
+
+    - name: Assert named volume exists
+      ansible.builtin.assert:
+        that:
+          - container_deploy_verify_volume.exists
+
+    - name: Stat rendered env file
+      ansible.builtin.stat:
+        path: /opt/container-deploy/cd-envtest.env
+      register: container_deploy_verify_envfile
+
+    - name: Assert env file is present with restricted mode
+      ansible.builtin.assert:
+        that:
+          - container_deploy_verify_envfile.stat.exists
+          - container_deploy_verify_envfile.stat.mode == '0640'
+
+    - name: Read environment inside the env-file container
+      community.docker.docker_container_exec:
+        container: cd-envtest
+        command: printenv
+      register: container_deploy_verify_env
+      changed_when: false
+
+    - name: Assert env file and inline env reached the container
+      ansible.builtin.assert:
+        that:
+          - "'MOLECULE_SECRET=hunter2' in container_deploy_verify_env.stdout"
+          - "'LOG_LEVEL=debug' in container_deploy_verify_env.stdout"
+          - "'INLINE_VAR=inline-value' in container_deploy_verify_env.stdout"
+
+    - name: Inspect transferred image
+      community.docker.docker_image_info:
+        name: busybox:1.36
+      register: container_deploy_verify_image
+
+    - name: Assert transferred image was loaded on the target
+      ansible.builtin.assert:
+        that:
+          - container_deploy_verify_image.images | length > 0
+
+    - name: Assert transfer tar was cleaned up on the target
+      ansible.builtin.stat:
+        path: /tmp/container-deploy-cd-transfer.tar
+      register: container_deploy_verify_tar
+      failed_when: container_deploy_verify_tar.stat.exists
+
+    - name: Read runner config
+      ansible.builtin.slurp:
+        src: /srv/cd-runner/config.toml
+      register: container_deploy_verify_runner_config
+
+    - name: Assert runner hook kept registration and applied config values
+      ansible.builtin.assert:
+        that:
+          - "'name = \"molecule-runner\"' in runner_config"
+          - "'concurrent = 2' in runner_config"
+          - "'[session_server]' in runner_config"
+          - "'session_timeout = 1800' in runner_config"
+      vars:
+        runner_config: >-
+          {{ container_deploy_verify_runner_config.content | b64decode }}

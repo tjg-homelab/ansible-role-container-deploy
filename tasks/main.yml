@@ -1,0 +1,48 @@
+---
+- name: Validate service entries are well formed
+  ansible.builtin.assert:
+    that:
+      - item.name is defined
+      - item.state | default('started') in ['started', 'stopped', 'absent']
+      - item.state | default('started') == 'absent' or item.image is defined
+    fail_msg: >-
+      container_deploy_services entry
+      '{{ item.name | default('<unnamed>') }}' is invalid: needs a name, a
+      valid state (started/stopped/absent), and an image unless absent.
+  loop: "{{ container_deploy_services }}"
+  loop_control:
+    label: "{{ item.name | default('<unnamed>') }}"
+
+- name: Validate registry login settings
+  ansible.builtin.assert:
+    that:
+      - container_deploy_registry_url | length > 0
+      - container_deploy_registry_username | length > 0
+      - container_deploy_registry_password | length > 0
+    fail_msg: Set registry URL and credentials before enabling registry login.
+  when: container_deploy_registry_login | bool
+
+- name: Ensure config directory exists
+  become: true
+  ansible.builtin.file:
+    path: "{{ container_deploy_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Log in to container registry
+  become: true
+  community.docker.docker_login:
+    registry_url: "{{ container_deploy_registry_url }}"
+    username: "{{ container_deploy_registry_username }}"
+    password: "{{ container_deploy_registry_password }}"
+  no_log: true
+  when: container_deploy_registry_login | bool
+
+- name: Deploy services
+  ansible.builtin.include_tasks: service.yml
+  loop: "{{ container_deploy_services }}"
+  loop_control:
+    loop_var: service
+    label: "{{ service.name }}"
