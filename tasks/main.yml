@@ -1,17 +1,37 @@
 ---
+# Loops over INDICES, not over the service dicts themselves. This is a security
+# control, not a style choice — do not "simplify" it back to
+# `loop: "{{ container_deploy_services }}"`.
+#
+# A task's result embeds its loop item, and the default callback prints that
+# result. With the dicts as the loop item, every converge echoed each service in
+# full — including env_file_vars, i.e. Discord/API tokens and DB passwords — in
+# plaintext, with no -v and even on an idempotent changed=0 run.
+#
+# loop_control.label does NOT prevent this: it only shortens the `(item=…)`
+# annotation on the result line, it does not redact the embedded item.
+#
+# With an integer loop var the result carries `"item": 0` and nothing else. The
+# assertions still dereference the real dict, and assert reports only the failed
+# expression's TEXT (not its values), so nothing sensitive is reachable either way.
 - name: Validate service entries are well formed
   ansible.builtin.assert:
     that:
-      - item.name is defined
-      - item.state | default('started') in ['started', 'stopped', 'absent']
-      - item.state | default('started') == 'absent' or item.image is defined
+      - container_deploy_services[item].name is defined
+      - >-
+        container_deploy_services[item].state | default('started')
+        in ['started', 'stopped', 'absent']
+      - >-
+        container_deploy_services[item].state | default('started') == 'absent'
+        or container_deploy_services[item].image is defined
     fail_msg: >-
       container_deploy_services entry
-      '{{ item.name | default('<unnamed>') }}' is invalid: needs a name, a
-      valid state (started/stopped/absent), and an image unless absent.
-  loop: "{{ container_deploy_services }}"
+      '{{ container_deploy_services[item].name | default('<unnamed>') }}' is
+      invalid: needs a name, a valid state (started/stopped/absent), and an
+      image unless absent.
+  loop: "{{ range(container_deploy_services | length) | list }}"
   loop_control:
-    label: "{{ item.name | default('<unnamed>') }}"
+    label: "{{ container_deploy_services[item].name | default('<unnamed>') }}"
 
 - name: Validate registry login settings
   ansible.builtin.assert:
