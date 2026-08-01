@@ -112,3 +112,35 @@
       vars:
         runner_config: >-
           {{ container_deploy_verify_runner_config.content | b64decode }}
+
+    # --- AN-37 regression guard -------------------------------------------
+    # The validation assert must loop over INDICES, never over
+    # container_deploy_services itself: a task result embeds its loop item and
+    # the default callback prints it, so looping the dicts leaked every
+    # env_file_vars secret in plaintext on every converge.
+    #
+    # This is a source-level guard rather than an output assertion because
+    # molecule's verify play cannot observe the converge's stdout. It enforces
+    # the one property that caused the leak, and fails loudly if someone
+    # "simplifies" the loop back.
+    - name: Read the role's task file from the controller
+      ansible.builtin.slurp:
+        src: "{{ lookup('env', 'MOLECULE_PROJECT_DIRECTORY') }}/tasks/main.yml"
+      delegate_to: localhost
+      become: false
+      register: container_deploy_verify_main_tasks
+
+    # Only a positive check: the `Deploy services` include_tasks below it DOES
+    # legitimately loop the dicts (include_tasks does not echo the item), so
+    # asserting that string is absent would fail on a correct file.
+    - name: Assert the validation loop iterates indices, not the service dicts
+      ansible.builtin.assert:
+        that:
+          - "'range(container_deploy_services | length)' in main_tasks"
+        fail_msg: >-
+          The validation assert in tasks/main.yml no longer loops over
+          range(container_deploy_services | length). Looping the dicts directly
+          echoes env_file_vars secrets into every converge log (AN-37).
+      vars:
+        main_tasks: >-
+          {{ container_deploy_verify_main_tasks.content | b64decode }}
